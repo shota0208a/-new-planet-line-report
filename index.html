@@ -290,14 +290,19 @@ async function loadEvents(){
   }
 }
 async function loadIncoming(){
-  const id = new URLSearchParams(location.search).get('event');
-  if(!id)return;
+  const shared = new URLSearchParams(location.search).get('event');
+  if(!shared)return;
   try {
-    const rows = await dbRequest(TABLE_URL+'?select=id,title,event_date,details&id=eq.'+encodeURIComponent(id));
+    // Support older LINE links containing event JSON as well as new database-ID links.
+    if (shared.trim().startsWith('{')) {
+      showSharedEvent(JSON.parse(shared));
+      return;
+    }
+    const rows = await dbRequest(TABLE_URL+'?select=id,title,event_date,details&id=eq.'+encodeURIComponent(shared));
     if(rows.length) showSharedEvent(parseCloudRow(rows[0]));
     else alert('共有されたイベントが見つかりませんでした。');
   } catch(err) {
-    alert('共有イベントを読み込めませんでした。Supabaseの読み取り権限を確認してください。\n'+err.message);
+    alert('共有イベントを読み込めませんでした。リンクの内容またはSupabaseの読み取り権限を確認してください。\\n'+err.message);
   }
 }
 function switchTab(which){
