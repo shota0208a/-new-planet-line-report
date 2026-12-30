@@ -52,7 +52,7 @@ h2{font-size:19px;margin:22px 0 8px}
     <strong>LINEで共有されたスケジュール</strong>
     <div id="incomingText" style="margin-top:10px;line-height:1.7"></div>
     <button id="saveIncoming" class="accent" type="button">自分のスケジュールに保存</button>
-    <p class="small">保存すると、この端末・ブラウザの年間スケジュールに追加されます。</p>
+    <p class="small">保存すると、共通の年間スケジュールに追加されます。</p>
   </div>
 
   <div class="tabs" role="tablist">
@@ -99,20 +99,37 @@ h2{font-size:19px;margin:22px 0 8px}
       <div><label for="viewType">分類で絞り込み</label><select id="viewType"><option value="">すべて</option><option>DJイベント</option><option>LIVE</option><option>貸切</option><option>通常営業</option><option>その他</option></select></div>
     </div>
     <div id="eventList" class="card"><div class="empty">登録されたイベントはまだありません。</div></div>
-    <p class="note">登録した予定は、この端末・ブラウザ内に保存されます。LINEで共有すると、受け取った人はリンクから自分の予定に保存できます。</p>
+    <p class="note">登録した予定は共通データベースに保存されます。LINEで共有したリンクからも同じ予定を確認・保存できます。</p>
   </section>
 </main>
 
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const STORAGE_KEY = 'newPlanetPersonalEventsV1';
+const SUPABASE_URL = 'https://ewkobhnzndmmdhtklhwo.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_dnXviP-lcMtMn_ivw1OkEw_kz_Sw4Gi';
+const TABLE_URL = SUPABASE_URL + '/rest/v1/schedules';
 const APP_URL = 'https://shota0208a.github.io/-new-planet-line-report/';
+const STORAGE_KEY = 'newPlanetPersonalEventsV1';
 const today = new Date();
 const localDate = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,10);
 $('date').value = localDate(today);
 $('eventDate').value = localDate(today);
 
+const headers = {
+  'apikey': SUPABASE_KEY,
+  'Authorization': 'Bearer ' + SUPABASE_KEY,
+  'Content-Type': 'application/json'
+};
+async function dbRequest(url, options={}) {
+  const response = await fetch(url, { ...options, headers: { ...headers, ...(options.headers||{}) } });
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error('保存サーバーエラー (' + response.status + '): ' + body);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
 function formatDate(value) {
   if (!value) return '未入力';
   const [y,m,d] = value.split('-');
@@ -149,20 +166,58 @@ $('copyReport').addEventListener('click',async()=>{
   setTimeout(()=>$('copyReport').textContent='文章をコピーする',1800);
 });
 
-function readEvents(){
-  try { const v=JSON.parse(localStorage.getItem(STORAGE_KEY)||'[]'); return Array.isArray(v)?v:[]; }
-  catch(e){ return []; }
+/* Cloud schedule: LINE browser and Home Screen app read/write the same Supabase table.
+   The existing table columns are id, created_at, title, event_date, details.
+   Full event fields are stored as JSON in details. */
+function parseCloudRow(row) {
+  let extra = {};
+  try { extra = JSON.parse(row.details || '{}'); } catch (_) {}
+  return {
+    id: String(row.id),
+    name: row.title || extra.name || '名称未設定',
+    date: row.event_date || '',
+    time: extra.time || '',
+    type: extra.type || 'その他',
+    organizer: extra.organizer || '',
+    target: extra.target || '',
+    sales: extra.sales || '',
+    notes: extra.notes || '',
+    cloud: true
+  };
 }
-function writeEvents(events){ localStorage.setItem(STORAGE_KEY,JSON.stringify(events)); }
+async function getCloudEvents() {
+  const rows = await dbRequest(TABLE_URL + '?select=id,title,event_date,details&order=event_date.asc');
+  return rows.map(parseCloudRow);
+}
+async function insertCloudEvent(e) {
+  const payload = [{
+    title: e.name,
+    event_date: e.date,
+    details: JSON.stringify({
+      time:e.time||'', type:e.type||'その他', organizer:e.organizer||'',
+      target:e.target||'', sales:e.sales||'', notes:e.notes||''
+    })
+  }];
+  const rows = await dbRequest(TABLE_URL, {
+    method:'POST',
+    headers:{'Prefer':'return=representation'},
+    body:JSON.stringify(payload)
+  });
+  return parseCloudRow(rows[0]);
+}
+async function deleteCloudEvent(id) {
+  await dbRequest(TABLE_URL + '?id=eq.' + encodeURIComponent(id), {method:'DELETE'});
+}
 function safeText(v){ return String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function eventSummary(e){
   return `<div class="event-date">${safeText(formatDate(e.date))} ・ ${safeText(e.type)}</div>
     <div class="event-title">${safeText(e.name)}</div>
     <div class="event-meta">${safeText(e.time||'時間未定')}<br>主催・担当：${safeText(e.organizer||'未入力')}<br>集客目標：${safeText(e.target||'未設定')}人 ／ 売上目標：${e.sales?Number(e.sales).toLocaleString()+'円':'未設定'}<br>${safeText(e.notes||'')}</div>`;
 }
+let cloudEvents = [];
 function renderEvents(){
   const year=$('viewYear').value, type=$('viewType').value;
-  const events=readEvents().filter(e=>e.date && e.date.slice(0,4)===year && (!type||e.type===type))
+  const events=cloudEvents.filter(e=>e.date && e.date.slice(0,4)===year && (!type||e.type===type))
     .sort((a,b)=>a.date.localeCompare(b.date));
   const box=$('eventList');
   if(!events.length){box.innerHTML='<div class="empty">この年のイベントはまだありません。</div>';return;}
@@ -173,28 +228,33 @@ function renderEvents(){
       <div class="event-actions"><button class="primary shareEvent" data-id="${safeText(e.id)}" type="button">LINEで共有</button><button class="secondary deleteEvent" data-id="${safeText(e.id)}" type="button">削除</button></div></div>`).join('')
   ).join('');
   box.querySelectorAll('.shareEvent').forEach(b=>b.addEventListener('click',()=>shareEvent(b.dataset.id)));
-  box.querySelectorAll('.deleteEvent').forEach(b=>b.addEventListener('click',()=>{
+  box.querySelectorAll('.deleteEvent').forEach(b=>b.addEventListener('click',async()=>{
     if(!confirm('このイベントを削除しますか？'))return;
-    writeEvents(readEvents().filter(e=>e.id!==b.dataset.id));renderEvents();
+    try { await deleteCloudEvent(b.dataset.id); await loadEvents(); }
+    catch(err){ alert('削除できませんでした。Supabaseの権限設定を確認してください。\n'+err.message); }
   }));
 }
 function makeId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
 function shareEvent(id){
-  const e=readEvents().find(x=>x.id===id); if(!e)return;
-  const payload=encodeURIComponent(JSON.stringify(e));
-  const link=APP_URL+'?event='+payload;
-  const msg=['【NEW PLANET｜イベントスケジュール共有】','',`■ イベント名：${e.name}`,`■ 開催日：${formatDate(e.date)}`,`■ 時間：${e.time||'未定'}`,`■ 分類：${e.type}`,`■ 主催・担当：${e.organizer||'未入力'}`,'','下記リンクを開くと、自分の年間スケジュールに保存できます。',link].join('\n');
+  const e=cloudEvents.find(x=>x.id===id); if(!e)return;
+  const link=APP_URL+'?event='+encodeURIComponent(e.id);
+  const msg=['【NEW PLANET｜イベントスケジュール共有】','',`■ イベント名：${e.name}`,`■ 開催日：${formatDate(e.date)}`,`■ 時間：${e.time||'未定'}`,`■ 分類：${e.type}`,`■ 主催・担当：${e.organizer||'未入力'}`,'','下記リンクを開くと、イベントを確認して年間スケジュールに保存できます。',link].join('\n');
   location.href='https://line.me/R/msg/text/?'+encodeURIComponent(msg);
 }
-$('addEvent').addEventListener('click',()=>{
+$('addEvent').addEventListener('click',async()=>{
   const name=$('eventName').value.trim(), date=$('eventDate').value;
   if(!name||!date){alert('イベント名と開催日は入力してください。');return;}
   const e={id:makeId(),name,date,time:$('eventTime').value.trim(),type:$('eventType').value,
     organizer:$('eventOrganizer').value.trim(),target:$('eventTarget').value.trim(),
     sales:$('eventSales').value.trim(),notes:$('eventNotes').value.trim()};
-  const events=readEvents();events.push(e);writeEvents(events);
-  ['eventName','eventTime','eventOrganizer','eventTarget','eventSales','eventNotes'].forEach(id=>$(id).value='');
-  renderEvents();alert('年間スケジュールに登録しました。');
+  try {
+    await insertCloudEvent(e);
+    ['eventName','eventTime','eventOrganizer','eventTarget','eventSales','eventNotes'].forEach(id=>$(id).value='');
+    await loadEvents();
+    alert('年間スケジュールに登録しました。');
+  } catch(err) {
+    alert('登録できませんでした。SupabaseのData API公開設定とRLS権限を確認してください。\n'+err.message);
+  }
 });
 $('viewType').addEventListener('change',renderEvents);
 const yearNow=today.getFullYear();
@@ -205,20 +265,41 @@ function showSharedEvent(e){
   if(!e||!e.name||!e.date)return;
   $('incoming').hidden=false;
   $('incomingText').innerHTML=eventSummary(e);
-  $('saveIncoming').onclick=()=>{
-    const events=readEvents();
-    if(events.some(x=>x.id===e.id)){alert('このイベントはすでに保存されています。');return;}
-    events.push(e);writeEvents(events);renderEvents();
-    $('incoming').hidden=true;
-    $('scheduleTab').click();
-    alert('自分の年間スケジュールに保存しました。');
+  $('saveIncoming').onclick=async()=>{
+    try {
+      // Save a personal copy as a new shared calendar row so it is visible
+      // from both the Home Screen app and normal browser on this same project.
+      await insertCloudEvent(e);
+      $('incoming').hidden=true;
+      await loadEvents();
+      $('scheduleTab').click();
+      alert('年間スケジュールに保存しました。');
+    } catch(err) {
+      alert('保存できませんでした。Supabaseの権限設定を確認してください。\n'+err.message);
+    }
   };
 }
-try{
-  const raw=new URLSearchParams(location.search).get('event');
-  if(raw){const e=JSON.parse(raw);showSharedEvent(e);}
-}catch(e){console.warn('共有スケジュールを読み込めませんでした',e);}
-
+async function loadEvents(){
+  $('eventList').innerHTML='<div class="empty">スケジュールを読み込み中...</div>';
+  try {
+    cloudEvents = await getCloudEvents();
+    renderEvents();
+  } catch(err) {
+    $('eventList').innerHTML='<div class="empty">スケジュールを読み込めませんでした。SupabaseのData API公開設定とRLS権限を確認してください。</div>';
+    console.error(err);
+  }
+}
+async function loadIncoming(){
+  const id = new URLSearchParams(location.search).get('event');
+  if(!id)return;
+  try {
+    const rows = await dbRequest(TABLE_URL+'?select=id,title,event_date,details&id=eq.'+encodeURIComponent(id));
+    if(rows.length) showSharedEvent(parseCloudRow(rows[0]));
+    else alert('共有されたイベントが見つかりませんでした。');
+  } catch(err) {
+    alert('共有イベントを読み込めませんでした。Supabaseの読み取り権限を確認してください。\n'+err.message);
+  }
+}
 function switchTab(which){
   const report=which==='report';
   $('reportTab').classList.toggle('active',report);$('scheduleTab').classList.toggle('active',!report);
@@ -226,7 +307,9 @@ function switchTab(which){
 }
 $('reportTab').addEventListener('click',()=>switchTab('report'));
 $('scheduleTab').addEventListener('click',()=>switchTab('schedule'));
-renderEvents();refreshPreview();
+refreshPreview();
+loadEvents();
+loadIncoming();
 </script>
 </body>
 </html>
